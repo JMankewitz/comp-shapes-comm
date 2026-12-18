@@ -18,6 +18,16 @@
 #   MAX_LEN     vLLM context length (default 8192; pass 1 needs ~5k)
 #   MAX_TOKENS  answer length limit (default 2048)
 #   CONCURRENCY requests in flight at once (default 16; vLLM batches them)
+#   PRESET      model-specific server settings; "deepseek-v41" for
+#               DeepSeek-V4.1-Flash (flags from the vLLM recipe, text only)
+#   VLLM_ARGS   any further flags for `vllm serve`, space-separated
+#   WAIT_MIN    minutes to wait for the server to load (default 60)
+#
+# DeepSeek-V4.1-Flash on 4 x H200 (sphinx10/11; on sphinx9's H100s use
+# -m sphinx9 -g 8 TP=8). Post in #sphinxes first.
+#
+#   nlprun -q sphinx -m sphinx10 -g 4 -r 400G -c 32 -p normal -a compshapes-vllm \
+#     'cd /nlp/scr/jmank/comp-shapes && PRESET=deepseek-v41 TP=4 MODEL=deepseek-ai/DeepSeek-V4.1-Flash-1017 RUN=... LIMIT=5 bash analysis/annotation/llm/run_pass1_job.sh'
 
 set -euo pipefail
 
@@ -25,12 +35,36 @@ set -euo pipefail
 : "${RUN:?set RUN}"
 TP=${TP:-1}
 LIMIT=${LIMIT:-}
-EXTRA=${EXTRA:-'{"chat_template_kwargs": {"enable_thinking": false}}'}
+PRESET=${PRESET:-}
+VLLM_ARGS=${VLLM_ARGS:-}
+WAIT_MIN=${WAIT_MIN:-60}
 STRUCTURED=${STRUCTURED:-json_schema}
 MAX_LEN=${MAX_LEN:-8192}
 MAX_TOKENS=${MAX_TOKENS:-2048}
 CONCURRENCY=${CONCURRENCY:-16}
 LLM=analysis/annotation/llm
+
+case "$PRESET" in
+    "")
+        # Qwen3 and most models: switch "thinking" off per request.
+        EXTRA=${EXTRA:-'{"chat_template_kwargs": {"enable_thinking": false}}'}
+        ;;
+    deepseek-v41)
+        # https://recipes.vllm.ai/deepseek-ai/DeepSeek-V4.1-Flash (H100/H200).
+        # Needs vLLM >= 0.31.0. The Engram memory (~183 GiB) is kept in host
+        # RAM, so ask nlprun for plenty (-r). --language-model-only skips the
+        # image encoder: pass 1 is text only. Thinking is ON unless switched off.
+        export VLLM_ENGINE_READY_TIMEOUT_S=${VLLM_ENGINE_READY_TIMEOUT_S:-7200}
+        export VLLM_USE_V2_MODEL_RUNNER=${VLLM_USE_V2_MODEL_RUNNER:-1}
+        export PYTORCH_CUDA_ALLOC_CONF=${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}
+        export VLLM_USE_RUST_FRONTEND=${VLLM_USE_RUST_FRONTEND:-1}
+        VLLM_ARGS="--tokenizer-mode deepseek_v41 --engram-config {\"cpu_offload\":true} --reasoning-parser deepseek_v41 --language-model-only $VLLM_ARGS"
+        EXTRA=${EXTRA:-'{"chat_template_kwargs": {"thinking": false}}'}
+        if [ "$WAIT_MIN" -lt 120 ]; then WAIT_MIN=120; fi
+        ;;
+    *)
+        echo "Unknown PRESET '$PRESET' (known: deepseek-v41)"; exit 1 ;;
+esac
 
 if [ ! -f "$RUN/requests.jsonl" ]; then
     echo "No $RUN/requests.jsonl. Build it on the laptop and rsync the run folder up first."
@@ -50,7 +84,13 @@ LOG="$RUN/vllm_server.log"
     echo "host: $(hostname)"
     echo "started: $(date -Iseconds)"
     echo "model: $MODEL"
+    # The exact weights revision, when MODEL is a Hugging Face id in HF_HOME.
+    REF="$HF_HOME/hub/models--${MODEL//\//--}/refs/main"
+    [ -f "$REF" ] && echo "model_revision: $(cat "$REF")"
     echo "tensor_parallel: $TP"
+    echo "preset: ${PRESET:-none}"
+    echo "vllm_args: $VLLM_ARGS"
+    echo "extra: $EXTRA"
     echo "vllm: $(python -c 'import vllm; print(vllm.__version__)')"
     nvidia-smi --query-gpu=name,memory.total --format=csv,noheader | sed 's/^/gpu: /'
 } > "$RUN/job_info.txt"
@@ -58,15 +98,15 @@ cat "$RUN/job_info.txt"
 
 vllm serve "$MODEL" --host 127.0.0.1 --port "$PORT" \
     --tensor-parallel-size "$TP" --max-model-len "$MAX_LEN" --seed 0 \
-    > "$LOG" 2>&1 &
+    $VLLM_ARGS > "$LOG" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null || true' EXIT
 
-echo "waiting for vLLM on port $PORT (log: $LOG) ..."
-if ! python - "$PORT" "$SERVER" <<'EOF'
+echo "waiting up to $WAIT_MIN min for vLLM on port $PORT (log: $LOG) ..."
+if ! python - "$PORT" "$SERVER" "$WAIT_MIN" <<'EOF'
 import os, sys, time, urllib.request
-port, pid = sys.argv[1], int(sys.argv[2])
-for _ in range(360):                      # up to an hour for big weights
+port, pid, wait_min = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+for _ in range(wait_min * 6):             # checks every 10 s
     try:
         urllib.request.urlopen(f"http://127.0.0.1:{port}/v1/models", timeout=5)
         print("server is up"); sys.exit(0)
@@ -77,7 +117,7 @@ for _ in range(360):                      # up to an hour for big weights
     except OSError:
         print("vLLM exited before it was ready"); sys.exit(1)
     time.sleep(10)
-print("vLLM not ready after an hour"); sys.exit(1)
+print(f"vLLM not ready after {wait_min} min"); sys.exit(1)
 EOF
 then
     tail -40 "$LOG"
