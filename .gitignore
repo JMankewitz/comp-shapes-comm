@@ -188,6 +188,25 @@ data/chat_data/chat_pairwise_similarities.csv
 data/processed_data/exp_1/message_similarities.csv
 
 # ---------------------------------------------------------------------------
+# Annotation pipeline (analysis/annotation/)
+#
+# Only code goes to git: the scripts, the prompt and the schema.
+#
+# Run folders hold the participant text sent to the model and the model's
+# output; they move between laptop and cluster by rsync, not git. Item samples,
+# the decision log, the superseded v0 scheme and the working READMEs are local
+# development records. An external README gets written separately, for an
+# outside reader.
+# ---------------------------------------------------------------------------
+analysis/annotation/llm/runs/
+analysis/annotation/items/
+analysis/annotation/v0/
+analysis/annotation/decision_log.md
+analysis/annotation/README.md
+analysis/annotation/llm/README.md
+analysis/annotation/llm/CLUSTER.md
+
+# ---------------------------------------------------------------------------
 # Local scratch
 #
 # Working notes, specs and drafts -- planning material, not project

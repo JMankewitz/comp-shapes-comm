@@ -1,0 +1,48 @@
+{
+  "type": "object",
+  "properties": {
+    "entities": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"type": "string"},
+          "names": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {"type": "string"},
+                "kind": {"enum": ["object", "geometric", "property", "position"]}
+              },
+              "required": ["text", "kind"],
+              "additionalProperties": false
+            }
+          },
+          "part_of": {"type": ["string", "null"]},
+          "negated": {"type": "boolean"},
+          "locations": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "text": {"type": "string"},
+                "type": {"enum": ["position", "relation"]},
+                "relative_to": {"type": ["string", "null"]}
+              },
+              "required": ["text", "type", "relative_to"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["id", "names", "part_of", "negated", "locations"],
+        "additionalProperties": false
+      }
+    },
+    "chitchat": {"type": "boolean"},
+    "no_shape_content": {"type": "boolean"}
+  },
+  "required": ["entities", "chitchat", "no_shape_content"],
+  "additionalProperties": false
+}
