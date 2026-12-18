@@ -5,7 +5,7 @@
 #
 # Run from the project dir, through nlprun (see CLUSTER.md in this folder):
 #
-#   nlprun -q sphinx -g 1 -r 100G -c 8 -p normal -a compshapes-vllm \
+#   nlprun -q sphinx -g 1 -r 100G -c 8 -p standard -a compshapes-vllm \
 #     'cd /nlp/scr/jmank/comp-shapes && MODEL=Qwen/Qwen3-32B RUN=analysis/annotation/llm/runs/dev_pass1_try1 LIMIT=5 bash analysis/annotation/llm/run_pass1_job.sh'
 #
 # Settings (environment variables):
@@ -26,7 +26,7 @@
 # DeepSeek-V4.1-Flash on 4 x H200 (sphinx10/11; on sphinx9's H100s use
 # -m sphinx9 -g 8 TP=8). Post in #sphinxes first.
 #
-#   nlprun -q sphinx -m sphinx10 -g 4 -r 400G -c 32 -p normal -a compshapes-vllm \
+#   nlprun -q sphinx -m sphinx10 -g 4 -r 400G -c 32 -p standard -a compshapes-vllm \
 #     'cd /nlp/scr/jmank/comp-shapes && PRESET=deepseek-v41 TP=4 MODEL=deepseek-ai/DeepSeek-V4.1-Flash-1017 RUN=... LIMIT=5 bash analysis/annotation/llm/run_pass1_job.sh'
 
 set -euo pipefail
@@ -75,6 +75,13 @@ if [ -z "${HF_HOME:-}" ]; then
     exit 1
 fi
 
+# Use only weights already downloaded (on scdt) into HF_HOME; never contact
+# the Hugging Face website from the GPU job. Without this, vLLM checks the
+# website even for cached models, and an expired saved login token makes
+# that check fail (401) for public models too. Offline also means the run
+# can't silently pick up a newer upload of the model.
+export HF_HUB_OFFLINE=${HF_HUB_OFFLINE:-1}
+
 # A port unlikely to collide with another user's server on the same node.
 PORT=$((20000 + RANDOM % 20000))
 LOG="$RUN/vllm_server.log"
@@ -88,6 +95,7 @@ LOG="$RUN/vllm_server.log"
     REF="$HF_HOME/hub/models--${MODEL//\//--}/refs/main"
     [ -f "$REF" ] && echo "model_revision: $(cat "$REF")"
     echo "tensor_parallel: $TP"
+    echo "hf_hub_offline: $HF_HUB_OFFLINE"
     echo "preset: ${PRESET:-none}"
     echo "vllm_args: $VLLM_ARGS"
     echo "extra: $EXTRA"
